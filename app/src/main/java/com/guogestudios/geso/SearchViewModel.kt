@@ -9,25 +9,21 @@ import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.io.IOException
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-internal data class BankSummary(val id: String, val name: String, val size: Int, val tags: List<String> = emptyList())
+internal data class BankSummary(val id: String, val name: String, val size: Int, val tags: List<String>)
+internal data class ImportPreview(val name: String, val count: Int, val types: Map<String, Int>)
 
 internal data class SearchState(
     val loading: Boolean = true,
     val importing: Boolean = false,
     val searching: Boolean = false,
-    val searchDurationMs: Long? = null,
+    val searchDurationMs: Double? = null,
     val loadFailed: Boolean = false,
     val banks: List<BankSummary> = emptyList(),
+    val preview: ImportPreview? = null,
     val query: String = "",
     val hits: List<SearchHit> = emptyList(),
     val notice: String? = null
@@ -37,6 +33,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     private val resolver = application.contentResolver
     private val store = BankStore(File(application.filesDir, "banks"))
     private var banks = emptyList<QuestionBank>()
+    private var draft: QuestionBank? = null
     private var index = SearchIndex(emptyList())
     private var searchJob: Job? = null
     private val mutableState = MutableStateFlow(SearchState())
@@ -45,7 +42,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     init { load() }
 
     fun load() {
-        mutableState.value = mutableState.value.copy(loading = true, loadFailed = false)
+        mutableState.value = state.value.copy(loading = true, loadFailed = false)
         viewModelScope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) { store.load() }
@@ -53,123 +50,120 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                Log.e("GeSo", "Unable to load question banks", error)
-                mutableState.value = mutableState.value.copy(loadFailed = true)
+                Log.e("GeSo", "Cannot load banks", error)
+                mutableState.value = state.value.copy(loadFailed = true)
             } finally {
-                mutableState.value = mutableState.value.copy(loading = false)
+                mutableState.value = state.value.copy(loading = false)
             }
         }
     }
 
-    fun import(uri: Uri) {
+    fun prepareImport(uri: Uri) = changeBanks("无法读取题库文件") {
+        val bank = withContext(Dispatchers.IO) {
+            val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                ?: uri.lastPathSegment.orEmpty()
+            val questions = resolver.openInputStream(uri)?.use { BankImport.read(fileName, it) }
+                ?: throw IOException("无法打开文件")
+            QuestionBank(UUID.randomUUID().toString(), fileName.substringBeforeLast('.'), questions)
+        }
+        val types = withContext(Dispatchers.Default) { bank.questions.groupingBy { it.questionType }.eachCount() }
+        draft = bank
+        mutableState.value = state.value.copy(preview = ImportPreview(bank.name, bank.questions.size, types))
+    }
+
+    fun cancelImport() {
+        if (state.value.importing) return
+        draft = null
+        mutableState.value = state.value.copy(preview = null)
+    }
+
+    fun confirmImport(name: String, tags: String) = changeBanks("导入失败") {
+        val bank = draft?.let { editMetadata(it, name, tags) } ?: return@changeBanks
+        val updated = (banks + bank).sortedBy { it.id }
+        val newIndex = withContext(Dispatchers.Default) {
+            val questions = updated.asSequence().flatMap { it.questions.asSequence() }
+            require(updated.sumOf { it.questions.size } <= 100_000 &&
+                questions.sumOf { it.question.length.toLong() } <= 5_000_000 &&
+                questions.sumOf { it.question.length.toLong() + it.answer.length + it.options.sumOf(String::length) } <= 32_000_000
+            ) { "题库总容量已达上限，无法再导入此文件" }
+            SearchIndex(updated)
+        }
+        withContext(Dispatchers.IO) { store.save(bank) }
+        applyBanks(updated, newIndex)
+        draft = null
+        mutableState.value = state.value.copy(preview = null, notice = "已导入 ${bank.questions.size} 道题")
+    }
+
+    fun editBank(id: String, name: String, tags: String) = changeBanks("保存题库失败") {
+        val bank = banks.firstOrNull { it.id == id } ?: return@changeBanks
+        val edited = editMetadata(bank, name, tags)
+        val updated = banks.map { if (it.id == id) edited else it }
+        val newIndex = withContext(Dispatchers.Default) { SearchIndex(updated) }
+        withContext(Dispatchers.IO) { store.save(edited) }
+        applyBanks(updated, newIndex)
+    }
+
+    fun deleteBank(id: String) = changeBanks("删除题库失败") {
+        val updated = banks.filterNot { it.id == id }
+        val newIndex = withContext(Dispatchers.Default) { SearchIndex(updated) }
+        withContext(Dispatchers.IO) { store.delete(id) }
+        applyBanks(updated, newIndex)
+    }
+
+    private fun editMetadata(bank: QuestionBank, name: String, tags: String): QuestionBank {
+        require(name.isNotBlank() && name.length <= 100) { "请输入 1 到 100 个字符的题库名称" }
+        val labels = tags.split(',', '，').map(String::trim).filter(String::isNotEmpty).distinct()
+        require(labels.size <= 12 && labels.all { it.length <= 24 }) { "最多 12 个标签，每个标签最多 24 个字符" }
+        return bank.copy(name = name.trim(), tags = labels)
+    }
+
+    private fun changeBanks(errorMessage: String, action: suspend () -> Unit) {
         if (state.value.loading || state.value.importing || state.value.loadFailed) return
-        mutableState.value = mutableState.value.copy(importing = true, notice = null)
+        mutableState.value = state.value.copy(importing = true, notice = null)
         viewModelScope.launch {
             try {
-                val bank = withContext(Dispatchers.IO) {
-                    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                        ?: uri.lastPathSegment.orEmpty()
-                    val questions = resolver.openInputStream(uri)?.use { BankImport.read(name, it) }
-                        ?: throw IOException("无法打开文件")
-                    QuestionBank(UUID.randomUUID().toString(), name, questions)
-                }
-                val updated = (banks + bank).sortedBy { it.id }
-                val updatedIndex = withContext(Dispatchers.Default) {
-                    val total = updated.sumOf { it.questions.size }
-                    val questionChars = updated.sumOf { item -> item.questions.sumOf { it.question.length.toLong() } }
-                    val totalChars = updated.sumOf { item ->
-                        item.questions.sumOf { it.question.length.toLong() + it.answer.length }
-                    }
-                    require(total <= 100_000 && questionChars <= 5_000_000 && totalChars <= 32_000_000) {
-                        "题库总容量已达上限，无法再导入此文件"
-                    }
-                    SearchIndex(updated)
-                }
-                withContext(Dispatchers.IO) { store.save(bank) }
-                applyBanks(updated, updatedIndex)
-                mutableState.value = mutableState.value.copy(notice = "已导入 ${bank.questions.size} 道题")
+                action()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: IllegalArgumentException) {
-                mutableState.value = mutableState.value.copy(notice = error.message ?: "题库格式错误")
+                mutableState.value = state.value.copy(notice = error.message ?: errorMessage)
             } catch (error: Exception) {
-                Log.e("GeSo", "Unable to import question bank", error)
-                mutableState.value = mutableState.value.copy(notice = "导入失败，请检查文件是否可读")
+                Log.e("GeSo", errorMessage, error)
+                mutableState.value = state.value.copy(notice = errorMessage)
             } finally {
-                mutableState.value = mutableState.value.copy(importing = false)
+                mutableState.value = state.value.copy(importing = false)
             }
         }
     }
 
     fun clearNotice() {
-        mutableState.value = mutableState.value.copy(notice = null)
-    }
-
-    fun import(uri: Uri, name: String, tags: List<String>) {
-        viewModelScope.launch {
-            try {
-                val originalName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                    if (it.moveToFirst()) it.getString(0) else null
-                } ?: name
-                val questions = withContext(Dispatchers.IO) {
-                    resolver.openInputStream(uri)?.use { BankImport.read(originalName, it) } ?: throw IOException("无法打开文件")
-                }
-                val bank = QuestionBank(UUID.randomUUID().toString(), name.ifBlank { originalName }, questions, tags)
-                val updated = banks + bank
-                val updatedIndex = withContext(Dispatchers.Default) { SearchIndex(updated) }
-                withContext(Dispatchers.IO) { store.save(bank) }
-                applyBanks(updated, updatedIndex)
-                mutableState.value = state.value.copy(notice = "已导入 ${bank.questions.size} 道题")
-            } catch (error: Exception) {
-                mutableState.value = state.value.copy(notice = error.message ?: "导入失败")
-            }
-        }
-    }
-
-    fun renameBank(id: String, name: String) = changeBank(id) { it.copy(name = name.trim()) }
-    fun setBankTags(id: String, tags: List<String>) = changeBank(id) { it.copy(tags = tags.distinct()) }
-
-    fun deleteBank(id: String) {
-        viewModelScope.launch {
-            val updated = banks.filterNot { it.id == id }
-            withContext(Dispatchers.IO) { store.delete(id) }
-            applyBanks(updated, withContext(Dispatchers.Default) { SearchIndex(updated) })
-        }
-    }
-
-    private fun changeBank(id: String, transform: (QuestionBank) -> QuestionBank) {
-        viewModelScope.launch {
-            val updated = banks.map { if (it.id == id) transform(it) else it }
-            withContext(Dispatchers.IO) { store.save(updated.first { it.id == id }) }
-            applyBanks(updated, withContext(Dispatchers.Default) { SearchIndex(updated) })
-        }
+        mutableState.value = state.value.copy(notice = null)
     }
 
     fun search(query: String) {
         searchJob?.cancel()
         val input = query.take(BankImport.MAX_QUESTION_LENGTH)
         val snapshot = index
-        val started = System.nanoTime()
         val shouldSearch = input.isNotBlank() && banks.isNotEmpty()
-        mutableState.value = mutableState.value.copy(query = input, searching = shouldSearch, hits = emptyList(), searchDurationMs = null)
+        mutableState.value = state.value.copy(query = input, searching = shouldSearch, hits = emptyList(), searchDurationMs = null)
         if (!shouldSearch) return
 
         searchJob = viewModelScope.launch {
-            val hits = withContext(Dispatchers.Default) {
+            val (hits, duration) = withContext(Dispatchers.Default) {
                 val context = currentCoroutineContext()
-                snapshot.search(input) { context.ensureActive() }
+                val started = System.nanoTime()
+                val results = snapshot.search(input) { context.ensureActive() }
+                results to (System.nanoTime() - started) / 1_000_000.0
             }
-            mutableState.value = mutableState.value.copy(searching = false, hits = hits, searchDurationMs = (System.nanoTime() - started) / 1_000_000)
+            mutableState.value = state.value.copy(searching = false, hits = hits, searchDurationMs = duration)
         }
     }
 
     private fun applyBanks(updated: List<QuestionBank>, updatedIndex: SearchIndex) {
         banks = updated
         index = updatedIndex
-        mutableState.value = mutableState.value.copy(
-            banks = updated.map { BankSummary(it.id, it.name, it.questions.size, it.tags) }
-        )
+        mutableState.value = state.value.copy(banks = updated.map { BankSummary(it.id, it.name, it.questions.size, it.tags) })
         search(state.value.query)
     }
 }

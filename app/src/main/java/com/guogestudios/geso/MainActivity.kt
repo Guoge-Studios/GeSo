@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,6 +30,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.URL
+import java.net.HttpURLConnection
 
 class MainActivity : ComponentActivity() {
     private val model: SearchViewModel by viewModels()
@@ -74,11 +80,8 @@ private fun GeSo(model: SearchViewModel) {
     var showBank by remember { mutableStateOf(preferences.getBoolean("show_bank", true)) }
     var showTags by remember { mutableStateOf(preferences.getBoolean("show_tags", true)) }
     var showDuration by remember { mutableStateOf(preferences.getBoolean("show_duration", true)) }
-    var pendingUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var pendingName by remember { mutableStateOf("") }
-    var pendingTags by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { pendingUri = it; pendingName = it.lastPathSegment?.substringAfterLast('/') ?: "新题库"; destination = "import" }
+        uri?.let { model.prepareImport(it); destination = "import" }
     }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
@@ -127,15 +130,9 @@ private fun GeSo(model: SearchViewModel) {
                     action = { Button(onClick = model::load) { Text("重试") } }
                 )
                 destination == "library" -> LibraryScreen(state, area, model) { picker.launch(arrayOf("*/*")) }
-                destination == "import" -> Column(area.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("确认导入", style = MaterialTheme.typography.headlineSmall)
-                    OutlinedTextField(pendingName, { pendingName = it }, label = { Text("题库名称") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(pendingTags, { pendingTags = it }, label = { Text("标签，用逗号分隔") }, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(onClick = { destination = "library" }) { Text("取消") }
-                        Button(onClick = { pendingUri?.let { model.import(it, pendingName, pendingTags.split(',', '，').map(String::trim).filter(String::isNotEmpty)) }; destination = "library" }) { Text("导入题库") }
-                    }
-                }
+                destination == "import" && state.preview != null -> ImportConfirmation(state.preview!!, model, area) { destination = "library" }
+                destination == "import" && state.importing -> Box(area, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                destination == "import" -> EmptyState("无法预览此题库", area, action = { TextButton(onClick = { model.cancelImport(); destination = "library" }) { Text("返回") } })
                 destination == "settings" -> SettingsScreen(area, expandedAnswers, showMatchScore, showQuestionType, showOptions, showBank, showTags, showDuration,
                     model = model,
                     onExpanded = { expandedAnswers = it; preferences.edit().putBoolean("expanded_answers", it).apply() },
@@ -254,12 +251,30 @@ private fun modelOpenReleases(context: Context) {
 }
 
 @Composable
+private fun ImportConfirmation(preview: ImportPreview, model: SearchViewModel, modifier: Modifier, done: () -> Unit) {
+    var name by remember(preview) { mutableStateOf(preview.name) }
+    var tags by remember { mutableStateOf("") }
+    Column(modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("导入预览", style = MaterialTheme.typography.headlineSmall)
+        Text("共 ${preview.count} 道题：" + preview.types.entries.joinToString("、") { "${questionTypeName(it.key)} ${it.value} 道" })
+        OutlinedTextField(name, { name = it }, label = { Text("题库名称") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(tags, { tags = it }, label = { Text("自定义标签，以逗号分隔") }, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(onClick = { model.cancelImport(); done() }) { Text("取消") }
+            Button(onClick = { model.confirmImport(name, tags); done() }) { Text("确认导入") }
+        }
+    }
+}
+
+@Composable
 private fun SettingsScreen(modifier: Modifier, expanded: Boolean, score: Boolean, type: Boolean,
     options: Boolean, bank: Boolean, tags: Boolean, duration: Boolean,
     model: SearchViewModel,
     onExpanded: (Boolean) -> Unit, onScore: (Boolean) -> Unit, onType: (Boolean) -> Unit,
     onOptions: (Boolean) -> Unit, onBank: (Boolean) -> Unit, onTags: (Boolean) -> Unit, onDuration: (Boolean) -> Unit) {
     Column(modifier.padding(horizontal = 16.dp)) {
+        var updateStatus by remember { mutableStateOf("检查 GitHub Releases 获取最新版本") }
+        val scope = rememberCoroutineScope()
         Text("答案显示", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 12.dp))
         ListItem(headlineContent = { Text("完整答案") }, supportingContent = { Text("关闭后答案最多显示 100 个字") },
             trailingContent = { Switch(expanded, onExpanded) })
@@ -272,7 +287,23 @@ private fun SettingsScreen(modifier: Modifier, expanded: Boolean, score: Boolean
         Text("答案页实时预览", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(12.dp))
         AnswerCard(SearchHit(Question("示例题目", "示例答案", listOf("A. 示例选项", "B. 正确选项")), "演示题库", 92), expanded, score, type, options, bank, tags)
         ListItem(headlineContent = { Text("鸽搜 GeSo 1.0.0") }, supportingContent = { Text("© 2026 Guoge Studios") })
-        TextButton(onClick = { }) { Text("检查更新") }
+        Text(updateStatus, style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { scope.launch {
+            updateStatus = "正在检查…"
+            updateStatus = try {
+                withContext(Dispatchers.IO) {
+                    val connection = URL("https://api.github.com/repos/Guoge-Studios/GeSo/releases/latest").openConnection() as HttpURLConnection
+                    connection.connectTimeout = 8000
+                    connection.readTimeout = 8000
+                    try {
+                        val response = connection.inputStream.bufferedReader().use { it.readText() }
+                        val tag = Regex("\\\"tag_name\\\"\\s*:\\s*\\\"([^\\\"]+)").find(response)?.groupValues?.get(1)
+                            ?: error("未找到版本信息")
+                        if (tag == "v1.0.0") "当前已是最新版本 $tag" else "发现新版本 $tag"
+                    } finally { connection.disconnect() }
+                }
+            } catch (_: Exception) { "版本检查失败，请检查网络或前往 GitHub Releases" }
+        } }) { Text("检查更新") }
         TextButton(onClick = { modelOpenReleases(model.getApplication()) }) { Text("GitHub Releases") }
     }
 }
@@ -343,7 +374,7 @@ private fun LibraryScreen(state: SearchState, modifier: Modifier, model: SearchV
     }
     editing?.let { bank -> AlertDialog(onDismissRequest = { editing = null }, title = { Text("编辑题库") },
         text = { Column { OutlinedTextField(editName, { editName = it }, label = { Text("题库名称") }); OutlinedTextField(editTags, { editTags = it }, label = { Text("标签，以逗号分隔") }) } },
-        confirmButton = { TextButton(onClick = { model.renameBank(bank.id, editName); model.setBankTags(bank.id, editTags.split(',', '，').map(String::trim).filter(String::isNotEmpty)); editing = null }) { Text("保存") } },
+        confirmButton = { TextButton(onClick = { model.editBank(bank.id, editName, editTags); editing = null }) { Text("保存") } },
         dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } }) }
     deleting?.let { bank -> AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除题库") },
         text = { Text("确定删除“${bank.name}”及其中 ${bank.size} 道题吗？") },

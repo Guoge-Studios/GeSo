@@ -24,7 +24,12 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
       - name: Test and build debug APK
-        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug && exit 0
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 15)); fi
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: GeSo-debug

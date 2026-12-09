@@ -296,10 +296,7 @@ private fun SettingsScreen(modifier: Modifier, expanded: Boolean, score: Boolean
                     connection.connectTimeout = 8000
                     connection.readTimeout = 8000
                     try {
-                        val response = connection.inputStream.bufferedReader().use { it.readText() }
-                        val tag = Regex("\\\"tag_name\\\"\\s*:\\s*\\\"([^\\\"]+)").find(response)?.groupValues?.get(1)
-                            ?: error("未找到版本信息")
-                        if (tag == "v1.0.0") "当前已是最新版本 $tag" else "发现新版本 $tag"
+                        checkRelease("1.0.0")
                     } finally { connection.disconnect() }
                 }
             } catch (_: Exception) { "版本检查失败，请检查网络或前往 GitHub Releases" }

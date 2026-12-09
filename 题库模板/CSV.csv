@@ -1,0 +1,5 @@
+question,option_a,option_b,option_c,answer,type
+水的化学式是什么？,,,,H₂O,short_answer
+以下哪些是质数？,A. 2,B. 4,C. 5,"A,C",multiple_choice
+地球的天然卫星是____。,,,,月球,fill_blank
+水在标准大气压下的沸点是？,A. 0°C,B. 50°C,C. 100°C,C,single_choice

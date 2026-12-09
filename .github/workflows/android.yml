@@ -1,0 +1,67 @@
+name: Android
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Test and build debug APK
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GeSo-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Build release APK
+        if: github.ref_type == 'tag'
+        env:
+          GESO_KEYSTORE_BASE64: ${{ secrets.GESO_KEYSTORE_BASE64 }}
+          GESO_KEYSTORE_PASSWORD: ${{ secrets.GESO_KEYSTORE_PASSWORD }}
+          GESO_KEY_ALIAS: ${{ secrets.GESO_KEY_ALIAS }}
+          GESO_KEY_PASSWORD: ${{ secrets.GESO_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^geso.versionName=//p' gradle.properties)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo 'Tag must match the version in gradle.properties.'
+            exit 1
+          fi
+          test -n "$GESO_KEYSTORE_BASE64" && test -n "$GESO_KEYSTORE_PASSWORD" && test -n "$GESO_KEY_ALIAS" && test -n "$GESO_KEY_PASSWORD"
+          export GESO_KEYSTORE_FILE
+          GESO_KEYSTORE_FILE=$(mktemp)
+          trap 'rm -f "$GESO_KEYSTORE_FILE"' EXIT
+          printf '%s' "$GESO_KEYSTORE_BASE64" | base64 --decode > "$GESO_KEYSTORE_FILE"
+          ./gradlew --no-daemon assembleRelease
+          apksigner verify --verbose app/build/outputs/apk/release/app-release.apk
+          sha256sum app/build/outputs/apk/release/app-release.apk > app/build/outputs/apk/release/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: GeSo-${{ github.ref_name }}
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+      - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag'
+        with:
+          name: GeSo ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/SHA256SUMS.txt

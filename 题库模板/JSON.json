@@ -1,0 +1,6 @@
+[
+  { "question": "水的化学式是什么？", "answer": "H₂O" },
+  { "question": "以下哪些是质数？", "options": ["A. 2", "B. 4", "C. 5"], "answer": "A,C" },
+  { "question": "地球的天然卫星是____。", "answer": "月球" },
+  { "question": "水在标准大气压下的沸点是？", "options": ["A. 0°C", "B. 50°C", "C. 100°C"], "answer": "C", "type": "single_choice" }
+]

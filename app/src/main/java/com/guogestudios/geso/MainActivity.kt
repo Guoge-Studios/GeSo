@@ -2,8 +2,6 @@ package com.guogestudios.geso
 
 import android.os.Bundle
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,11 +15,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,11 +26,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.net.URL
-import java.net.HttpURLConnection
 
 class MainActivity : ComponentActivity() {
     private val model: SearchViewModel by viewModels()
@@ -43,7 +34,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val colors = if (isSystemInDarkTheme()) darkColorScheme(
+            val prefs = remember { getSharedPreferences("settings", Context.MODE_PRIVATE) }
+            var settings by remember { mutableStateOf(AnswerSettings.load(prefs)) }
+            val dark = when (settings.theme) {
+                "深色" -> true
+                "浅色" -> false
+                else -> isSystemInDarkTheme()
+            }
+            val colors = if (dark) darkColorScheme(
                 primary = Color(0xFFA0D3BF),
                 primaryContainer = Color(0xFF174F41),
                 onPrimaryContainer = Color(0xFFBCEEDB),
@@ -61,7 +59,10 @@ class MainActivity : ComponentActivity() {
                 surfaceContainerLow = Color(0xFFF0F5EF)
             )
             MaterialTheme(colorScheme = colors) {
-                GeSo(model)
+                GeSo(model, settings) { updated ->
+                    settings = updated
+                    updated.save(prefs)
+                }
             }
         }
     }
@@ -69,17 +70,9 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GeSo(model: SearchViewModel) {
+private fun GeSo(model: SearchViewModel, settings: AnswerSettings, updateSettings: (AnswerSettings) -> Unit) {
     val state by model.state.collectAsState()
     var destination by rememberSaveable { mutableStateOf("search") }
-    val preferences = remember { contextPreferences(model) }
-    var expandedAnswers by remember { mutableStateOf(preferences.getBoolean("expanded_answers", true)) }
-    var showMatchScore by remember { mutableStateOf(preferences.getBoolean("show_match_score", true)) }
-    var showQuestionType by remember { mutableStateOf(preferences.getBoolean("show_question_type", true)) }
-    var showOptions by remember { mutableStateOf(preferences.getBoolean("show_options", true)) }
-    var showBank by remember { mutableStateOf(preferences.getBoolean("show_bank", true)) }
-    var showTags by remember { mutableStateOf(preferences.getBoolean("show_tags", true)) }
-    var showDuration by remember { mutableStateOf(preferences.getBoolean("show_duration", true)) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { model.prepareImport(it); destination = "import" }
     }
@@ -90,7 +83,14 @@ private fun GeSo(model: SearchViewModel) {
             model.clearNotice()
         }
     }
-    BackHandler(destination != "search") { destination = "search" }
+    LaunchedEffect(state.preview, state.notice) {
+        if (destination == "import" && state.preview == null && state.notice?.startsWith("已导入") == true) destination = "library"
+    }
+    BackHandler(destination != "search") {
+        if (destination == "import" && state.importing) return@BackHandler
+        if (destination == "import") model.cancelImport()
+        destination = if (destination == "import") "library" else "search"
+    }
     Scaffold(
         topBar = {
             TopAppBar(title = {
@@ -130,19 +130,11 @@ private fun GeSo(model: SearchViewModel) {
                     action = { Button(onClick = model::load) { Text("重试") } }
                 )
                 destination == "library" -> LibraryScreen(state, area, model) { picker.launch(arrayOf("*/*")) }
-                destination == "import" && state.preview != null -> ImportConfirmation(state.preview!!, model, area) { destination = "library" }
+                destination == "import" && state.preview != null -> ImportConfirmation(state.preview!!, state.importing, model, area) { destination = "library" }
                 destination == "import" && state.importing -> Box(area, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 destination == "import" -> EmptyState("无法预览此题库", area, action = { TextButton(onClick = { model.cancelImport(); destination = "library" }) { Text("返回") } })
-                destination == "settings" -> SettingsScreen(area, expandedAnswers, showMatchScore, showQuestionType, showOptions, showBank, showTags, showDuration,
-                    model = model,
-                    onExpanded = { expandedAnswers = it; preferences.edit().putBoolean("expanded_answers", it).apply() },
-                    onScore = { showMatchScore = it; preferences.edit().putBoolean("show_match_score", it).apply() },
-                    onType = { showQuestionType = it; preferences.edit().putBoolean("show_question_type", it).apply() },
-                    onOptions = { showOptions = it; preferences.edit().putBoolean("show_options", it).apply() },
-                    onBank = { showBank = it; preferences.edit().putBoolean("show_bank", it).apply() },
-                    onTags = { showTags = it; preferences.edit().putBoolean("show_tags", it).apply() },
-                    onDuration = { showDuration = it; preferences.edit().putBoolean("show_duration", it).apply() })
-                else -> SearchScreen(state, area, model::search, { destination = "library" }, expandedAnswers, showMatchScore, showQuestionType, showOptions, showBank, showTags, showDuration)
+                destination == "settings" -> SettingsScreen(settings, updateSettings, area)
+                else -> SearchScreen(state, area, model::search, { destination = "library" }, settings)
             }
         }
     }
@@ -154,10 +146,7 @@ private fun SearchScreen(
     modifier: Modifier,
     search: (String) -> Unit,
     openLibrary: () -> Unit,
-    expandedAnswers: Boolean,
-    showMatchScore: Boolean,
-    showQuestionType: Boolean,
-    showOptions: Boolean, showBank: Boolean, showTags: Boolean, showDuration: Boolean
+    settings: AnswerSettings
 ) {
     val focus = LocalFocusManager.current
     Column(modifier.padding(horizontal = 16.dp)) {
@@ -174,6 +163,7 @@ private fun SearchScreen(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })
         )
+        if (settings.showDuration) state.searchDurationMs?.let { SearchDuration(it) }
         when {
             state.banks.isEmpty() -> EmptyState(
                 "从导入题库开始",
@@ -189,12 +179,11 @@ private fun SearchScreen(
                 "试试更短的关键词或更完整的题干"
             )
             else -> key(state.query) {
-                if (showDuration) state.searchDurationMs?.let { Text("本次搜索 ${it} ms", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelMedium) }
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(vertical = 14.dp)
                 ) {
-                    items(state.hits) { hit -> AnswerCard(hit, expandedAnswers, showMatchScore, showQuestionType, showOptions, showBank, showTags) }
+                    items(state.hits) { hit -> AnswerCard(hit, settings) }
                 }
             }
         }
@@ -202,122 +191,27 @@ private fun SearchScreen(
 }
 
 @Composable
-private fun AnswerCard(hit: SearchHit, expandedAnswers: Boolean, showMatchScore: Boolean, showQuestionType: Boolean, showOptions: Boolean = true, showBank: Boolean = true, showTags: Boolean = true) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (showBank) Text(
-                    hit.bankName,
-                    Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelMedium
-                )
-                if (showMatchScore) Text(
-                    if (hit.score == 100) "完全匹配" else "匹配度 ${hit.score}%",
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
-            SelectionContainer {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(hit.question.question, style = MaterialTheme.typography.titleMedium)
-                    if (showTags && hit.tags.isNotEmpty()) Text(hit.tags.joinToString(" · "), style = MaterialTheme.typography.labelSmall)
-                    if (showQuestionType) Text(questionTypeName(hit.question.questionType), color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelMedium)
-                    if (expandedAnswers && showOptions) hit.question.options.forEach { option ->
-                        Text(
-                            option,
-                            color = if (optionLabel(option) == normalizedAnswer(hit.question.answer))
-                                MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                    Text(if (expandedAnswers) hit.question.answer else hit.question.answer.take(100) + if (hit.question.answer.length > 100) "…" else "",
-                        style = MaterialTheme.typography.bodyLarge)
-                }
-            }
-        }
-    }
-}
-
-private fun contextPreferences(model: SearchViewModel) =
-    model.getApplication<android.app.Application>().getSharedPreferences("settings", Context.MODE_PRIVATE)
-
-private fun modelOpenReleases(context: Context) {
-    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Guoge-Studios/GeSo/releases/latest")))
-}
-
-@Composable
-private fun ImportConfirmation(preview: ImportPreview, model: SearchViewModel, modifier: Modifier, done: () -> Unit) {
-    var name by remember(preview) { mutableStateOf(preview.name) }
-    var tags by remember { mutableStateOf("") }
+private fun ImportConfirmation(preview: ImportPreview, busy: Boolean, model: SearchViewModel, modifier: Modifier, done: () -> Unit) {
+    var name by rememberSaveable(preview.name) { mutableStateOf(preview.name) }
+    var tags by rememberSaveable(preview.name) { mutableStateOf("") }
     Column(modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("导入预览", style = MaterialTheme.typography.headlineSmall)
         Text("共 ${preview.count} 道题：" + preview.types.entries.joinToString("、") { "${questionTypeName(it.key)} ${it.value} 道" })
         OutlinedTextField(name, { name = it }, label = { Text("题库名称") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(tags, { tags = it }, label = { Text("自定义标签，以逗号分隔") }, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TextButton(onClick = { model.cancelImport(); done() }) { Text("取消") }
-            Button(onClick = { model.confirmImport(name, tags); done() }) { Text("确认导入") }
+            TextButton(enabled = !busy, onClick = { model.cancelImport(); done() }) { Text("取消") }
+            Button(enabled = !busy && name.isNotBlank(), onClick = { model.confirmImport(name, tags) }) { Text("确认导入") }
         }
     }
 }
 
-@Composable
-private fun SettingsScreen(modifier: Modifier, expanded: Boolean, score: Boolean, type: Boolean,
-    options: Boolean, bank: Boolean, tags: Boolean, duration: Boolean,
-    model: SearchViewModel,
-    onExpanded: (Boolean) -> Unit, onScore: (Boolean) -> Unit, onType: (Boolean) -> Unit,
-    onOptions: (Boolean) -> Unit, onBank: (Boolean) -> Unit, onTags: (Boolean) -> Unit, onDuration: (Boolean) -> Unit) {
-    Column(modifier.padding(horizontal = 16.dp)) {
-        var updateStatus by remember { mutableStateOf("检查 GitHub Releases 获取最新版本") }
-        val scope = rememberCoroutineScope()
-        Text("答案显示", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 12.dp))
-        ListItem(headlineContent = { Text("完整答案") }, supportingContent = { Text("关闭后答案最多显示 100 个字") },
-            trailingContent = { Switch(expanded, onExpanded) })
-        ListItem(headlineContent = { Text("匹配度") }, trailingContent = { Switch(score, onScore) })
-        ListItem(headlineContent = { Text("题型标签") }, trailingContent = { Switch(type, onType) })
-        ListItem(headlineContent = { Text("选择题选项") }, trailingContent = { Switch(options, onOptions) })
-        ListItem(headlineContent = { Text("题库名称") }, trailingContent = { Switch(bank, onBank) })
-        ListItem(headlineContent = { Text("题库标签") }, trailingContent = { Switch(tags, onTags) })
-        ListItem(headlineContent = { Text("搜索耗时") }, trailingContent = { Switch(duration, onDuration) })
-        Text("答案页实时预览", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(12.dp))
-        AnswerCard(SearchHit(Question("示例题目", "示例答案", listOf("A. 示例选项", "B. 正确选项")), "演示题库", 92), expanded, score, type, options, bank, tags)
-        ListItem(headlineContent = { Text("鸽搜 GeSo 1.0.0") }, supportingContent = { Text("© 2026 Guoge Studios") })
-        Text(updateStatus, style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { scope.launch {
-            updateStatus = "正在检查…"
-            updateStatus = try {
-                withContext(Dispatchers.IO) {
-                    val connection = URL("https://api.github.com/repos/Guoge-Studios/GeSo/releases/latest").openConnection() as HttpURLConnection
-                    connection.connectTimeout = 8000
-                    connection.readTimeout = 8000
-                    try {
-                        checkRelease("1.0.0")
-                    } finally { connection.disconnect() }
-                }
-            } catch (_: Exception) { "版本检查失败，请检查网络或前往 GitHub Releases" }
-        } }) { Text("检查更新") }
-        TextButton(onClick = { modelOpenReleases(model.getApplication()) }) { Text("GitHub Releases") }
-    }
-}
-
-private fun normalizedAnswer(answer: String): String = answer.trim().substringBefore('.').uppercase()
-
-private fun questionTypeName(type: String): String = when (type) {
+internal fun questionTypeName(type: String): String = when (type) {
     "single_choice" -> "单选题"
     "multiple_choice" -> "多选题"
     "fill_blank" -> "填空题"
     else -> "简答题"
 }
-
-private fun optionLabel(option: String): String =
-    Regex("^\\s*(?:([A-Z])\\s*[.)、．:]|\\(([A-Z])\\))", RegexOption.IGNORE_CASE)
-        .find(option)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] }.uppercase() }
-        .orEmpty()
 
 @Composable
 private fun LibraryScreen(state: SearchState, modifier: Modifier, model: SearchViewModel, openPicker: () -> Unit) {

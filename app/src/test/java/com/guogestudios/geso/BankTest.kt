@@ -5,6 +5,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BankTest {
+    @Test fun repositoryTemplatesImportAllFourTypes() {
+        val directory = java.io.File("../题库模板")
+        val templates = directory.listFiles()!!.sortedBy { it.extension }
+        assertEquals(listOf("csv", "json", "txt"), templates.map { it.extension })
+        for (file in templates) {
+            val types = file.inputStream().use { BankImport.read(file.name, it) }.map { it.questionType }
+            assertEquals(setOf("short_answer", "single_choice", "multiple_choice", "fill_blank"), types.toSet())
+            assertEquals(4, types.size)
+        }
+    }
+
+    @Test fun legacyBankCanBeRenamedTaggedIndexedAndDeleted() {
+        val directory = Files.createTempDirectory("geso-bank-management").toFile()
+        try {
+            java.io.File(directory, "legacy.json").writeText(
+                """{"id":"legacy","name":"旧题库","questions":[{"question":"地球卫星","answer":"月球"}]}"""
+            )
+            val store = BankStore(directory)
+            val original = store.load().single()
+            assertTrue(original.tags.isEmpty())
+            assertTrue(original.questions.single().options.isEmpty())
+            store.save(original.copy(name = "天文题库", tags = listOf("天文")))
+            val result = SearchIndex(store.load()).search("地球卫星").single()
+            assertEquals("天文题库", result.bankName)
+            assertEquals(listOf("天文"), result.tags)
+            store.delete(original.id)
+            assertTrue(SearchIndex(store.load()).search("地球卫星").isEmpty())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun oneJsonFileDetectsShortSingleMultipleAndFillBlankQuestions() {
         val questions = BankImport.parse("混合题型.json", """
             [

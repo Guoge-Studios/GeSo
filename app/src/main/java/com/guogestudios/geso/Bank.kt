@@ -99,7 +99,7 @@ internal object BankImport {
             "json" -> parseJson(text) { question, answer, row, options, type -> add(question, answer, row, options, type) }
             "csv" -> parseCsv(text) { question, answer, row, options, type -> add(question, answer, row, options, type) }
             "txt" -> text.lineSequence().forEachIndexed { index, line ->
-                if (index == 0 && line.trim().equals("question\toptions\tanswer\ttype", ignoreCase = true)) return@forEachIndexed
+                if (index == 0 && line.trim().removeSuffix("\ttype").equals("question\toptions\tanswer", ignoreCase = true)) return@forEachIndexed
                 if (line.isNotBlank()) {
                     val choiceFields = line.split('\t')
                     if (choiceFields.size in 3..4) {
@@ -189,7 +189,7 @@ internal object BankImport {
                     require(record.isConsistent) { "CSV 第 ${record.recordNumber} 条记录的列数错误" }
                     val rawOptions = optionColumns.map { record[it].trim() }
                     val options = rawOptions.takeWhile(String::isNotEmpty)
-                    require(options.isEmpty() || options.size == rawOptions.size) {
+                    require(rawOptions.drop(options.size).all(String::isEmpty)) {
                         "CSV 第 ${record.recordNumber} 条记录的选择题选项不能留空或跳号"
                     }
                     add(record["question"], record["answer"], record.recordNumber, options, if ("type" in headers) record["type"].ifBlank { null } else null)

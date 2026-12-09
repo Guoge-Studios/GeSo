@@ -29,6 +29,10 @@ question,answer
 
 ## 搜索
 
+结果页显示本次查询与排序耗时。在「设置」中可以逐项显示、隐藏或调整答案卡片组件顺序，切换答案显示方式和卡片样式，并实时预览。外观支持浅色、深色及跟随系统。「关于鸽搜」提供版本检查和 Releases 下载入口。
+
+题库文件解析后会先显示题型和数量预览。确认导入前可修改名称并添加标签，已导入的题库也可编辑名称和标签，或在确认后删除。
+
 输入完整题干或关键词。搜索忽略大小写、全半角、部分标点和空格，优先展示规范化后的完全匹配，再根据题干覆盖率和相似度排序，最多展示 50 项。首版使用手动输入。题库和匹配均保存在设备端。
 
 ## 构建与版本
@@ -41,7 +45,7 @@ question,answer
 
 Windows 使用 `gradlew.bat`。调试 APK 位于 `app/build/outputs/apk/debug/`。GitHub Actions 在提交和拉取请求上运行同样的检查并上传调试 APK。标签 `vX.Y.Z` 必须与 `gradle.properties` 中的版本号一致，每次发版同时递增 `geso.versionCode`。
 
-标签构建将额外上传发行 APK。配置仓库 Actions secrets `GESO_KEYSTORE_BASE64`、`GESO_KEYSTORE_PASSWORD`、`GESO_KEY_ALIAS`、`GESO_KEY_PASSWORD` 后输出签名 APK。没有签名配置时，发行产物为未签名 APK，可安装验证使用同次构建提供的调试 APK。
+版本标签构建会用仓库 Actions Secrets `GESO_KEYSTORE_BASE64`、`GESO_KEYSTORE_PASSWORD`、`GESO_KEY_ALIAS`、`GESO_KEY_PASSWORD` 签名。签名验证通过后自动发布 GitHub Release，附可安装 APK 和 SHA-256 校验文件。后续版本沿用同一签名密钥。
 
 `BankTest.largeBankSearchTiming` 输出 50,000 道合成题的预热 JVM 查询延迟 p50 和 p95，计时范围为搜索与排序。
 

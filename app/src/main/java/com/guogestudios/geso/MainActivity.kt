@@ -224,7 +224,7 @@ private fun AnswerCard(hit: SearchHit, expandedAnswers: Boolean, showMatchScore:
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(hit.question.question, style = MaterialTheme.typography.titleMedium)
-                    if (showTags && hit.bankName.isNotBlank()) Text(hit.bankName, style = MaterialTheme.typography.labelSmall)
+                    if (showTags && hit.tags.isNotEmpty()) Text(hit.tags.joinToString(" · "), style = MaterialTheme.typography.labelSmall)
                     if (showQuestionType) Text(questionTypeName(hit.question.questionType), color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelMedium)
                     if (expandedAnswers && showOptions) hit.question.options.forEach { option ->

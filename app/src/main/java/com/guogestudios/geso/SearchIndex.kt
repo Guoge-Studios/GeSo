@@ -4,10 +4,10 @@ import java.text.Normalizer
 import java.util.Locale
 import java.util.PriorityQueue
 
-internal data class SearchHit(val question: Question, val bankName: String, val score: Int)
+internal data class SearchHit(val question: Question, val bankName: String, val score: Int, val tags: List<String> = emptyList())
 
 internal class SearchIndex(banks: List<QuestionBank>) {
-    private data class Entry(val question: Question, val bankName: String, val text: String, val grams: Int)
+    private data class Entry(val question: Question, val bank: QuestionBank, val text: String, val grams: Int)
     private data class Ranked(val id: Int, val score: Int)
 
     private val entries: List<Entry>
@@ -23,7 +23,7 @@ internal class SearchIndex(banks: List<QuestionBank>) {
                     val pairs = grams(text)
                     for (pair in pairs) lists.getOrPut(pair) { mutableListOf() }.add(size)
                     for (char in text.toSet()) lists.getOrPut(char.code) { mutableListOf() }.add(size)
-                    add(Entry(question, bank.name, text, pairs.size))
+                    add(Entry(question, bank, text, pairs.size))
                 }
             }
         }
@@ -69,7 +69,7 @@ internal class SearchIndex(banks: List<QuestionBank>) {
         }
         return top.sortedWith(bestFirst).map { hit ->
             val entry = entries[hit.id]
-            SearchHit(entry.question, entry.bankName, hit.score)
+            SearchHit(entry.question, entry.bank.name, hit.score, entry.bank.tags)
         }
     }
 

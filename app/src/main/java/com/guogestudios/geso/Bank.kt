@@ -210,8 +210,9 @@ internal class BankStore(private val directory: File) {
         if (!directory.exists()) return emptyList()
         val files = directory.listFiles() ?: throw IOException("无法读取题库目录")
         return files.filter { it.extension == "json" }.sortedBy { it.name }.map { file ->
-            file.bufferedReader().use { gson.fromJson(it, QuestionBank::class.java) }
+            val bank = file.bufferedReader().use { gson.fromJson(it, QuestionBank::class.java) }
                 ?: throw IOException("无法读取题库文件 ${file.name}")
+            bank.copy(tags = bank.tags.orEmpty(), questions = bank.questions.map { it.copy(options = it.options.orEmpty()) })
         }
     }
 
@@ -228,12 +229,15 @@ internal class BankStore(private val directory: File) {
                 writer.flush()
                 output.fd.sync()
             }
-            Files.move(pending.toPath(), File(directory, "${bank.id}.json").toPath(), ATOMIC_MOVE)
+            Files.move(pending.toPath(), File(directory, "${bank.id}.json").toPath(), ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         } finally {
             pending.delete()
         }
         return bank
     }
 
-    fun delete(id: String) { File(directory, "$id.json").delete() }
+    fun delete(id: String) {
+        Files.deleteIfExists(File(directory, "$id.json").toPath())
+    }
 }

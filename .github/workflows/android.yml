@@ -55,8 +55,9 @@ jobs:
           trap 'rm -f "$GESO_KEYSTORE_FILE"' EXIT
           printf '%s' "$GESO_KEYSTORE_BASE64" | base64 --decode > "$GESO_KEYSTORE_FILE"
           ./gradlew --no-daemon assembleRelease
-          apksigner verify --verbose app/build/outputs/apk/release/app-release.apk
-          sha256sum app/build/outputs/apk/release/app-release.apk > app/build/outputs/apk/release/SHA256SUMS.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+          cd app/build/outputs/apk/release
+          sha256sum app-release.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         if: github.ref_type == 'tag'
         with:
@@ -68,6 +69,7 @@ jobs:
         with:
           name: GeSo ${{ github.ref_name }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             app/build/outputs/apk/release/app-release.apk
             app/build/outputs/apk/release/SHA256SUMS.txt
